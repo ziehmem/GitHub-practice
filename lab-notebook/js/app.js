@@ -1,55 +1,12 @@
 import * as db from "./db.js";
 import { renderMarkdown } from "./markdown.js";
+import { $, $$, esc, today, nowIso, fmtTime, words, slug, toast, debounce, download, sha256, canonicalEntry, verifyEntryHash, lightbox, readFile } from "./util.js";
+import { renderLiterature, entryAlertBanner } from "./literature.js";
+import { renderFigures, chapterFigures } from "./figures.js";
 
 // The AI module (and the bundled SDK) is loaded on first use so the notebook works offline.
 let aiModule;
 const ai = async () => (aiModule ??= await import("./ai.js"));
-
-// ---------------------------------------------------------------- helpers
-const $ = (sel, root = document) => root.querySelector(sel);
-const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
-const esc = (s = "") => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
-const today = () => new Date().toISOString().slice(0, 10);
-const nowIso = () => new Date().toISOString();
-const fmtTime = (iso) => (iso ? new Date(iso).toLocaleString() : "");
-const words = (s = "") => (s.trim() ? s.trim().split(/\s+/).length : 0);
-
-function toast(msg, ms = 2600) {
-  const t = $("#toast");
-  t.textContent = msg;
-  t.classList.add("show");
-  clearTimeout(toast._t);
-  toast._t = setTimeout(() => t.classList.remove("show"), ms);
-}
-
-function debounce(fn, ms = 600) {
-  let t;
-  return (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); };
-}
-
-function download(name, text, type = "text/markdown") {
-  const a = document.createElement("a");
-  a.href = URL.createObjectURL(new Blob([text], { type }));
-  a.download = name;
-  a.click();
-  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
-}
-
-const slug = (s) => (s || "untitled").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 60);
-
-async function sha256(text) {
-  const buf = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
-  return [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, "0")).join("");
-}
-
-function lightbox(src) {
-  const d = document.createElement("div");
-  d.className = "lightbox";
-  d.innerHTML = `<img alt="">`;
-  d.firstChild.src = src;
-  d.onclick = () => d.remove();
-  document.body.append(d);
-}
 
 // ---------------------------------------------------------------- state
 const state = {
@@ -62,6 +19,16 @@ const state = {
   search: "",
   project: "",
   aiAbort: null,
+  currentFigureId: null,
+};
+
+// Context passed to the feature modules (literature watch, figure lineage).
+const ctx = {
+  state,
+  ai: () => ai(),
+  openEntry(id) { state.currentEntryId = id; setView("notebook"); },
+  openChapter(id) { state.currentChapterId = id; setView("thesis"); },
+  openFigure(id) { state.currentFigureId = id; setView("figures"); },
 };
 
 const ENTRY_FIELDS = [
@@ -91,6 +58,8 @@ $$(".nav").forEach((b) => (b.onclick = () => setView(b.dataset.view)));
 function render() {
   if (state.view === "notebook") renderNotebook();
   else if (state.view === "thesis") renderThesis();
+  else if (state.view === "literature") renderLiterature(ctx);
+  else if (state.view === "figures") renderFigures(ctx);
   else renderSettings();
 }
 
@@ -188,6 +157,7 @@ function renderEntry() {
         ${L ? "" : `<button class="btn small danger" id="delete">Delete</button>`}
       </div>
     </div>
+    <div id="alert-banner"></div>
     <input class="title" id="e-title" type="text" placeholder="Experiment title" value="${esc(e.title)}" ${L ? "disabled" : ""}>
     <div class="grid3">
       <div><label class="field">Date</label><input type="date" id="e-date" value="${esc(e.date)}" ${L ? "disabled" : ""}></div>
@@ -259,6 +229,7 @@ function renderEntry() {
   $("#print").onclick = () => window.print();
 
   renderFiles(e);
+  entryAlertBanner(ctx, e, $("#alert-banner"));
   renderReviewControls(e);
   renderReviewHistory(e);
 }
@@ -277,22 +248,6 @@ async function duplicateEntry(src) {
 }
 
 // ---- attachments
-const TEXT_TYPES = /^text\/|json|xml|csv/;
-const TEXT_EXT = /\.(csv|tsv|txt|md|json|tab|dat|xml|fasta|fa|log)$/i;
-
-function readFile(file) {
-  return new Promise((resolve, reject) => {
-    const r = new FileReader();
-    r.onerror = () => reject(r.error);
-    const isText = TEXT_TYPES.test(file.type) || TEXT_EXT.test(file.name);
-    r.onload = () => resolve({
-      id: db.uid(), name: file.name, type: file.type || "application/octet-stream", size: file.size,
-      caption: "", addedAt: nowIso(), ...(isText ? { text: r.result } : { data: r.result }),
-    });
-    isText ? r.readAsText(file) : r.readAsDataURL(file);
-  });
-}
-
 function setupDrop(e) {
   const drop = $("#drop");
   const add = async (files) => {
@@ -353,18 +308,10 @@ function renderFiles(e) {
 }
 
 // ---- signing
-function canonical(e) {
-  return JSON.stringify({
-    title: e.title, date: e.date, project: e.project, tags: e.tags,
-    objective: e.objective, methods: e.methods, observations: e.observations, conclusions: e.conclusions,
-    attachments: (e.attachments || []).map((a) => ({ name: a.name, type: a.type, size: a.size, caption: a.caption, content: a.data ?? a.text })),
-  });
-}
-
 async function lockEntry(e) {
   const who = prompt("Sign this entry. Type your name to sign and lock it.\nAfter signing, the entry becomes read-only; corrections are added as dated amendments.");
   if (!who || !who.trim()) return;
-  e.locked = { at: nowIso(), by: who.trim(), hash: await sha256(canonical(e)) };
+  e.locked = { at: nowIso(), by: who.trim(), hash: await sha256(canonicalEntry(e)) };
   await db.put("entries", e);
   renderEntryList();
   renderEntry();
@@ -372,7 +319,7 @@ async function lockEntry(e) {
 }
 
 async function verifyEntry(e) {
-  const ok = (await sha256(canonical(e))) === e.locked.hash;
+  const ok = await verifyEntryHash(e);
   alert(ok
     ? `✅ Integrity verified.\nSigned by ${e.locked.by} on ${fmtTime(e.locked.at)}.\nSHA-256: ${e.locked.hash}`
     : `⚠️ The entry content no longer matches the fingerprint recorded when it was signed.`);
@@ -526,7 +473,7 @@ async function renderThesis() {
     state.currentChapterId = c.id;
     renderThesis();
   };
-  $("#export-thesis").onclick = () => download(`${slug(t.title || "thesis")}.md`, thesisMarkdown());
+  $("#export-thesis").onclick = async () => download(`${slug(t.title || "thesis")}.md`, await thesisMarkdown());
   $("#print-thesis").onclick = printThesis;
   renderChapterList();
   renderChapter();
@@ -568,6 +515,7 @@ async function renderChapter() {
     <textarea class="tall" id="c-content" placeholder="Write in Markdown. Use [CITE: …] and [TODO: …] markers freely.">${esc(c.content)}</textarea>
     <div class="md card" id="c-preview" hidden></div>
 
+    <div class="card" id="ch-figures"></div>
     <div class="card">
       <h3>Linked notebook entries</h3>
       <p class="muted">Link the experiments this chapter draws on. The AI tools use them as evidence.</p>
@@ -619,6 +567,7 @@ async function renderChapter() {
     renderThesis();
   };
 
+  chapterFigures(ctx, c, $("#ch-figures"));
   const A = await ai().catch(() => null);
   if (!A) { $("#tool-buttons").innerHTML = `<span class="muted">AI module failed to load.</span>`; return; }
   $("#tool-buttons").innerHTML = Object.entries(A.THESIS_TOOLS).map(([k, t]) => `<button class="btn" data-tool="${k}">${esc(t.label)}</button>`).join("")
@@ -705,21 +654,29 @@ function renderNotes(c) {
   });
 }
 
-function thesisMarkdown() {
+async function thesisMarkdown() {
   const t = state.thesis;
+  const figs = await db.getAll("figures");
+  const legends = (c) => figs.filter((f) => f.chapterId === c.id)
+    .sort((a, b) => String(a.number).localeCompare(String(b.number), undefined, { numeric: true }))
+    .map((f) => `**Figure ${f.number}. ${f.title}** ${f.legend || ""}`).join("\n\n");
   return [
     `# ${t.title || "Untitled thesis"}`,
     [t.author, t.degree].filter(Boolean).join(" — "),
-    ...state.chapters.map((c, i) => `## ${c.title === "Abstract" ? "" : `Chapter ${i}: `}${c.title}\n\n${c.content}`),
+    ...state.chapters.map((c, i) => {
+      const L = legends(c);
+      return `## ${c.title === "Abstract" ? "" : `Chapter ${i}: `}${c.title}\n\n${c.content}${L ? `\n\n### Figure legends\n\n${L}` : ""}`;
+    }),
   ].filter(Boolean).join("\n\n") + "\n";
 }
 
-function printThesis() {
+async function printThesis() {
+  const md = await thesisMarkdown();
   const w = window.open("", "_blank");
   if (!w) { toast("Allow pop-ups to print the thesis."); return; }
   w.document.write(`<!DOCTYPE html><html><head><title>${esc(state.thesis.title || "Thesis")}</title>
     <style>body{font-family:Georgia,serif;max-width:720px;margin:40px auto;line-height:1.7;font-size:12pt} h2{page-break-before:always} table{border-collapse:collapse} td,th{border:1px solid #999;padding:4px}</style>
-    </head><body>${renderMarkdown(thesisMarkdown()).replace(/<h2>/, "<h1>").replace(/<\/h2>/, "</h1>")}</body></html>`);
+    </head><body>${renderMarkdown(md).replace(/<h2>/, "<h1>").replace(/<\/h2>/, "</h1>")}</body></html>`);
   w.document.close();
   w.focus();
   w.print();
@@ -810,6 +767,7 @@ async function renderSettings() {
 (async () => {
   if (navigator.storage?.persist) navigator.storage.persist(); // ask the browser not to evict our data
   await load();
+  await ensureChapters();
   state.currentEntryId = state.entries[0]?.id ?? null;
   render();
   const last = localStorage.getItem("ln.lastBackup");

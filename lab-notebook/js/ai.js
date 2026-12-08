@@ -193,16 +193,16 @@ export class AIError extends Error {}
  * Stream a response. onText(delta, fullSoFar) is called as text arrives.
  * Returns { text, model, stopReason }.
  */
-export async function runClaude({ system, content, onText, signal }) {
+export async function runClaude({ system, content, onText, signal, schema, maxTokens = 32000 }) {
   const { apiKey, model, effort } = getSettings();
   if (!apiKey) throw new AIError("Add your Anthropic API key in Settings first.");
 
   const client = new Anthropic({ apiKey, dangerouslyAllowBrowser: true });
   const params = {
     model,
-    max_tokens: 32000,
+    max_tokens: maxTokens,
     thinking: { type: "adaptive" },
-    output_config: { effort },
+    output_config: schema ? { effort, format: { type: "json_schema", schema } } : { effort },
     system,
     messages: [{ role: "user", content }],
   };
@@ -237,3 +237,88 @@ export async function runClaude({ system, content, onText, signal }) {
     throw err;
   }
 }
+
+/** Run a request whose answer must match a JSON schema; returns the parsed object. */
+export async function runJSON({ system, content, schema, signal }) {
+  const res = await runClaude({ system, content, schema, signal });
+  try {
+    return JSON.parse(res.text);
+  } catch {
+    throw new AIError("Claude's answer could not be read as JSON (it may have been cut off). Try again with fewer items.");
+  }
+}
+
+// ---- #7 Literature watch: claims and paper matching ----------------------------
+
+export const CLAIM_SCHEMA = {
+  type: "object",
+  additionalProperties: false,
+  required: ["claims"],
+  properties: {
+    claims: {
+      type: "array",
+      items: {
+        type: "object",
+        additionalProperties: false,
+        required: ["entry_id", "claim", "kind", "search_query"],
+        properties: {
+          entry_id: { type: "string" },
+          claim: { type: "string" },
+          kind: { type: "string", enum: ["finding", "hypothesis", "method"] },
+          search_query: { type: "string" },
+        },
+      },
+    },
+  },
+};
+
+export const CLAIM_SYSTEM = `You extract the key scientific claims from a researcher's unpublished lab notebook entries so that new literature can be checked against them.${fieldLine()}
+For each entry, extract 1-3 claims:
+- "finding": a specific result the data show (include model, cell type, readout and direction of effect, e.g. "SPP1 is upregulated in border-associated macrophages of 6-month 5xFAD mice").
+- "hypothesis": what the researcher is testing or proposing.
+- "method": a novel technique or protocol that someone could publish first.
+Only extract claims actually present in the entry; skip entries with no substantive content.
+For each claim write a search_query for the Europe PMC search engine: 3-6 key terms or quoted phrases joined with AND / OR (gene or protein names with common synonyms, cell type, disease/model). Make it specific enough to return under ~200 papers, not so narrow that it misses papers using different wording. No field tags, no date filters.`;
+
+export const MATCH_SCHEMA = {
+  type: "object",
+  additionalProperties: false,
+  required: ["matches"],
+  properties: {
+    matches: {
+      type: "array",
+      items: {
+        type: "object",
+        additionalProperties: false,
+        required: ["paper_id", "claim_id", "relation", "confidence", "rationale", "evidence_quote"],
+        properties: {
+          paper_id: { type: "string" },
+          claim_id: { type: "string" },
+          relation: { type: "string", enum: ["scoops", "contradicts", "supports", "extends", "method"] },
+          confidence: { type: "string", enum: ["high", "medium", "low"] },
+          rationale: { type: "string" },
+          evidence_quote: { type: "string" },
+        },
+      },
+    },
+  },
+};
+
+export const MATCH_SYSTEM = `You monitor new scientific papers for a PhD researcher and flag the ones that bear directly on their unpublished claims.${fieldLine()}
+For each (paper, claim) pair that is genuinely related, report one match with relation:
+- "scoops": the paper reports essentially the same finding (same model/cell type/readout and direction) — the researcher's result is no longer novel.
+- "contradicts": the paper reports an opposite or incompatible result in a comparable system.
+- "supports": independent evidence consistent with the claim in a different system or with a different method.
+- "extends": builds on the same question in a way the researcher should cite or follow up.
+- "method": introduces a method/reagent relevant to how the claim was tested.
+Rules: judge only from the title and abstract given; quote the exact sentence from the abstract as evidence_quote; explain in one or two sentences in rationale what overlaps and what differs (species, model, age, cell type, technique). Use confidence "high" only when the overlap is explicit in the abstract. Most papers will be irrelevant: return no match for them. Never invent paper or claim ids.`;
+
+export const FIGURE_AUDIT_SYSTEM = () => `You audit a thesis/manuscript figure for a PhD candidate before it goes to their committee or a journal. You are given the figure legend, each panel's description, statistics and analysis notes, and the lab notebook entries and raw data files that each panel is linked to.${fieldLine()}
+${GROUND_RULES}
+
+Check and report under these headings:
+## Traceability gaps (panels with no linked raw data, unsigned entries, missing analysis description)
+## Statistics & replication (test appropriate? n and unit of replication stated? pseudoreplication, e.g. cells or slices treated as independent instead of animals? multiple comparisons?)
+## Does the legend match the records? (values, n, conditions, ages, genotypes stated in the legend vs. the notebook entries)
+## Image & quantification concerns (only if images are provided)
+## What to fix before submission (prioritized checklist)`;

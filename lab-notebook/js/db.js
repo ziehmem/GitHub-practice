@@ -1,7 +1,7 @@
 // Tiny IndexedDB wrapper. All data stays in the browser on this device.
 const DB_NAME = "lab-notebook";
-const DB_VERSION = 1;
-export const STORES = ["entries", "chapters", "meta"];
+const DB_VERSION = 2;
+export const STORES = ["entries", "chapters", "meta", "figures", "claims", "alerts"];
 
 let dbPromise;
 function open() {

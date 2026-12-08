@@ -17,6 +17,20 @@ A private, browser-based electronic lab notebook with AI interpretation of resul
 - Optionally include the other entries in the same project as context, and ask a specific question
 - Reviews are saved with the entry (they are not part of the signed content)
 
+**Literature watch (hypothesis collision detector)**
+- Claude reads your notebook entries and extracts the claims each one makes (findings, hypotheses, methods), each with an editable search query
+- One click searches Europe PMC (journals plus bioRxiv/medRxiv preprints) for papers in a lookback window you choose
+- Claude reads every new abstract against your claims and flags papers that **scoop**, **contradict**, **support**, **extend** or offer a **method** relevant to your work, with the quoted sentence that triggered the flag
+- Flags appear on the matching notebook entry; "Log to entry" saves a flag to the entry's history. Papers already checked are not re-sent on later scans
+- Privacy: only the search queries go to Europe PMC; claims and notebook text go only to the Anthropic API
+
+**Figure lineage tracker**
+- Each thesis/manuscript figure has panels; each panel links to the notebook entries and the specific raw data files behind it, plus analysis (software, steps, script/macro) and statistics (test, n and its unit, animals/independent experiments, result, blinding)
+- Live lineage checks per panel, including a **pseudoreplication check** (n given in cells/slices/wells without the number of animals or experiments)
+- "Trace lineage" view: panel → statistics → analysis → signed notebook entries (with signature verification) → raw files
+- Export a lineage report (.md) for your committee, reviewers or a data-availability request; AI audit compares legend, statistics and records
+- Figures are assigned to thesis chapters and their legends are included in the thesis export
+
 **Thesis writing**
 - Chapters (pre-filled with a standard outline) with Markdown editor, preview, word counts and targets, reordering
 - Link notebook entries to each chapter as evidence
@@ -41,6 +55,7 @@ Then open **Settings**, paste an Anthropic API key (from console.anthropic.com),
 
 - Entries, files and chapters are stored in your browser's IndexedDB on this device only. **Export a backup regularly** (Settings → Export full backup); you can import it on another computer.
 - Your API key is stored in this browser's localStorage and sent only to `api.anthropic.com`. Don't use the app on a shared computer.
+- Literature watch sends only search queries to Europe PMC (www.ebi.ac.uk).
 - When you request a review, that entry's content (and attachments, if selected) is sent to the Anthropic API.
 - This is a personal tool. It is not a validated 21 CFR Part 11 / GLP system; follow your institution's record-keeping requirements.
 
@@ -53,6 +68,9 @@ lab-notebook/
   js/app.js        UI: notebook, review, thesis, settings
   js/ai.js         Claude prompts (reviewer personas, thesis tools) and API calls
   js/db.js         IndexedDB storage, backup/restore
+  js/literature.js  literature watch (Europe PMC search, claim/paper matching)
+  js/figures.js    figure lineage tracker
+  js/util.js       shared helpers
   js/markdown.js   small, safe Markdown renderer
   vendor/anthropic-sdk.js   bundled @anthropic-ai/sdk (v1.18.0, ESM)
 ```
